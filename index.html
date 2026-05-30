@@ -1,0 +1,497 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Vibe Coding 需求生成助手</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+  <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+  <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+  <style>
+    body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif; }
+    .gradient-header {
+      background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+    }
+    .gradient-text {
+      background: linear-gradient(135deg, #667eea, #764ba2);
+      -webkit-background-clip: text;
+      -webkit-text-fill-color: transparent;
+      background-clip: text;
+    }
+    .fade-in {
+      animation: fadeIn 0.4s ease-out;
+    }
+    @keyframes fadeIn {
+      from { opacity: 0; transform: translateY(12px); }
+      to { opacity: 1; transform: translateY(0); }
+    }
+    .spinner {
+      border: 2px solid rgba(255,255,255,0.3);
+      border-top-color: white;
+      border-radius: 50%;
+      width: 16px;
+      height: 16px;
+      animation: spin 0.6s linear infinite;
+      display: inline-block;
+    }
+    @keyframes spin { to { transform: rotate(360deg); } }
+    .code-block {
+      background: #1e1e2e;
+      border-radius: 8px;
+      padding: 20px;
+      overflow-x: auto;
+      white-space: pre-wrap;
+      word-break: break-word;
+      font-family: 'JetBrains Mono', 'Fira Code', 'Consolas', monospace;
+      font-size: 14px;
+      line-height: 1.7;
+      color: #cdd6f4;
+    }
+    .code-block .section-title { color: #89b4fa; font-weight: 700; }
+    .code-block .section-content { color: #a6e3a1; }
+    .code-block .bullet { color: #f9e2af; }
+    .smooth-height { transition: height 0.3s ease; }
+    .btn-primary {
+      background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+      transition: all 0.2s;
+    }
+    .btn-primary:hover:not(:disabled) {
+      transform: translateY(-1px);
+      box-shadow: 0 4px 12px rgba(102,126,234,0.4);
+    }
+    .btn-primary:disabled { opacity: 0.5; cursor: not-allowed; }
+    .tag-pill {
+      display: inline-block;
+      padding: 2px 10px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 500;
+    }
+  </style>
+</head>
+<body class="bg-gray-50 min-h-screen">
+  <div id="root"></div>
+  <script type="text/babel">
+    const { useState, useRef, useCallback, useEffect } = React;
+
+    // ─── API 呼叫（透過後端代理）─────────────────────────────
+    async function callBackend(endpoint, body) {
+      const res = await fetch(endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body)
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || `請求失敗 (${res.status})`);
+      return data.result;
+    }
+
+    // ─── 子元件 ────────────────────────────────────────────────
+
+    function Header() {
+      return (
+        <div className="gradient-header text-white px-6 py-12 md:py-16 text-center">
+          <h1 className="text-3xl md:text-4xl font-bold mb-3 tracking-tight">
+            Vibe Coding 需求生成助手
+          </h1>
+          <p className="text-white/80 text-base md:text-lg max-w-xl mx-auto leading-relaxed">
+            把你的模糊點子，翻譯成 AI 聽得懂的 MVP 開發提示詞
+          </p>
+        </div>
+      );
+    }
+
+    function StepIndicator({ currentStep }) {
+      const steps = [
+        { id: 'input', label: '輸入點子' },
+        { id: 'diagnosis', label: 'AI 診斷' },
+        { id: 'output', label: '取得提示詞' }
+      ];
+      const idx = steps.findIndex(s => s.id === currentStep);
+      return (
+        <div className="flex items-center justify-center gap-0 py-5 px-4 max-w-md mx-auto">
+          {steps.map((s, i) => (
+            <React.Fragment key={s.id}>
+              <div className="flex items-center gap-2">
+                <div className={
+                  `w-7 h-7 rounded-full flex items-center justify-center text-xs font-bold transition-all duration-300 ${
+                    i <= idx
+                      ? 'bg-indigo-500 text-white'
+                      : 'bg-gray-200 text-gray-400'
+                  }`
+                }>
+                  {i < idx ? '✓' : i + 1}
+                </div>
+                <span className={`text-sm hidden sm:inline ${i <= idx ? 'text-gray-700 font-medium' : 'text-gray-400'}`}>
+                  {s.label}
+                </span>
+              </div>
+              {i < 2 && (
+                <div className={`flex-1 h-0.5 mx-2 transition-all duration-300 ${i < idx ? 'bg-indigo-400' : 'bg-gray-200'}`} />
+              )}
+            </React.Fragment>
+          ))}
+        </div>
+      );
+    }
+
+    function LoadingDots({ text }) {
+      return (
+        <div className="flex items-center justify-center gap-3 py-4">
+          <div className="spinner"></div>
+          <span className="text-gray-500 text-sm">{text}</span>
+        </div>
+      );
+    }
+
+    function ErrorAlert({ message, onDismiss }) {
+      return (
+        <div className="bg-red-50 border border-red-200 rounded-lg px-4 py-3 flex items-start gap-3 fade-in">
+          <svg className="w-5 h-5 text-red-500 mt-0.5 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8v4m0 4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
+          </svg>
+          <div className="flex-1 text-red-700 text-sm">{message}</div>
+          {onDismiss && (
+            <button onClick={onDismiss} className="text-red-400 hover:text-red-600 text-sm font-medium shrink-0">關閉</button>
+          )}
+        </div>
+      );
+    }
+
+    // ─── 主元件 ────────────────────────────────────────────────
+
+    function App() {
+      const [step, setStep] = useState('input');
+      const [provider, setProvider] = useState('openai');
+      const [idea, setIdea] = useState('');
+      const [loading, setLoading] = useState(false);
+      const [diagnosis, setDiagnosis] = useState('');
+      const [finalPrompt, setFinalPrompt] = useState('');
+      const [error, setError] = useState('');
+      const [copied, setCopied] = useState(false);
+      const outputRef = useRef(null);
+      const textareaRef = useRef(null);
+
+      const canStart = idea.trim().length > 0 && !loading;
+
+      // 自動調整 Textarea 高度
+      useEffect(() => {
+        if (textareaRef.current) {
+          textareaRef.current.style.height = 'auto';
+          textareaRef.current.style.height = textareaRef.current.scrollHeight + 'px';
+        }
+      }, [idea]);
+
+      // 執行診斷
+      const handleDiagnose = useCallback(async () => {
+        setError('');
+        setLoading(true);
+        setStep('diagnosis');
+        setDiagnosis('');
+        try {
+          const result = await callBackend('/api/diagnose', { idea, provider });
+          setDiagnosis(result);
+        } catch (err) {
+          setError(err.message || '診斷失敗，請確認伺服器已設定 API Key');
+          setStep('input');
+        } finally {
+          setLoading(false);
+        }
+      }, [provider, idea]);
+
+      // 生成最終提示詞
+      const handleConfirm = useCallback(async () => {
+        setError('');
+        setLoading(true);
+        try {
+          const result = await callBackend('/api/generate', { mvpScope: diagnosis, provider });
+          setFinalPrompt(result);
+          setStep('output');
+          setTimeout(() => {
+            outputRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+          }, 200);
+        } catch (err) {
+          setError(err.message || '生成失敗，請再試一次');
+        } finally {
+          setLoading(false);
+        }
+      }, [provider, diagnosis]);
+
+      // 重新調整
+      const handleRetry = useCallback(() => {
+        setStep('input');
+        setDiagnosis('');
+        setError('');
+      }, []);
+
+      // 複製
+      const handleCopy = useCallback(async () => {
+        try {
+          await navigator.clipboard.writeText(finalPrompt);
+          setCopied(true);
+          setTimeout(() => setCopied(false), 2000);
+        } catch {
+          // fallback
+          const ta = document.createElement('textarea');
+          ta.value = finalPrompt;
+          document.body.appendChild(ta);
+          ta.select();
+          document.execCommand('copy');
+          document.body.removeChild(ta);
+          setCopied(true);
+          setTimeout(() => setCopied(false), 2000);
+        }
+      }, [finalPrompt]);
+
+      // 重新開始
+      const handleReset = useCallback(() => {
+        setStep('input');
+        setDiagnosis('');
+        setFinalPrompt('');
+        setError('');
+        setCopied(false);
+      }, []);
+
+      // ── 渲染 Markdown 為 HTML（簡易版）──
+      function renderMarkdown(text) {
+        if (!text) return '';
+        // 先行跳脫 HTML 特殊字元
+        const escapeHtml = (s) =>
+          s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+
+        const lines = text.split('\n');
+        const out = [];
+        let inList = false;
+
+        function closeList() {
+          if (inList) { out.push('</ul>'); inList = false; }
+        }
+
+        for (let i = 0; i < lines.length; i++) {
+          const line = escapeHtml(lines[i]);
+
+          // 標題
+          if (/^### /.test(line)) {
+            closeList();
+            out.push(`<h3 class="text-base font-bold text-gray-800 mt-4 mb-2">${line.slice(4)}</h3>`);
+            continue;
+          }
+          if (/^## /.test(line)) {
+            closeList();
+            out.push(`<h2 class="text-lg font-bold text-indigo-700 mt-5 mb-2">${line.slice(3)}</h2>`);
+            continue;
+          }
+
+          // 無序列表
+          if (/^- /.test(line)) {
+            if (!inList) { out.push('<ul class="mb-3 space-y-1">'); inList = true; }
+            out.push(`<li class="ml-4 list-disc text-gray-700 leading-relaxed pl-1">${line.slice(2)}</li>`);
+            continue;
+          }
+
+          // 空行 = 段落結束
+          if (line.trim() === '') {
+            closeList();
+            continue;
+          }
+
+          // 一般段落
+          closeList();
+          // 行內格式
+          let processed = line
+            .replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
+            .replace(/`([^`]+)`/g, '<code class="bg-gray-100 px-1.5 py-0.5 rounded text-sm text-pink-600">$1</code>');
+          out.push(`<p class="text-gray-700 leading-relaxed mb-2">${processed}</p>`);
+        }
+        closeList();
+        return out.join('');
+      }
+
+      // ── 診斷區塊 ──
+      const diagnosisSection = (
+        <div className="fade-in">
+          <div className="bg-white rounded-xl shadow-sm border border-gray-100 p-6">
+            <div className="flex items-center gap-2 mb-4">
+              <span className="w-8 h-8 rounded-full bg-indigo-100 flex items-center justify-center text-indigo-600 font-bold text-sm">AI</span>
+              <h2 className="text-lg font-bold text-gray-800">診斷結果</h2>
+            </div>
+            <div
+              className="prose prose-sm max-w-none"
+              dangerouslySetInnerHTML={{ __html: renderMarkdown(diagnosis) }}
+            />
+          </div>
+
+          {error && <div className="mt-3"><ErrorAlert message={error} onDismiss={() => setError('')} /></div>}
+
+          <div className="flex flex-col sm:flex-row gap-3 mt-5">
+            <button
+              onClick={handleRetry}
+              disabled={loading}
+              className="flex-1 px-6 py-3 border-2 border-gray-200 text-gray-600 rounded-xl font-medium hover:border-gray-300 hover:bg-gray-50 transition-all disabled:opacity-50"
+            >
+              ← 不對，重新調整
+            </button>
+            <button
+              onClick={handleConfirm}
+              disabled={loading}
+              className="flex-1 btn-primary text-white px-6 py-3 rounded-xl font-medium disabled:opacity-50"
+            >
+              {loading ? (
+                <span className="flex items-center justify-center gap-2">
+                  <span className="spinner"></span>
+                  生成提示詞中...
+                </span>
+              ) : (
+                '沒錯，就做這個 MVP →'
+              )}
+            </button>
+          </div>
+        </div>
+      );
+
+      // ── 最終輸出區塊 ──
+      const outputSection = finalPrompt && (
+        <div ref={outputRef} className="fade-in">
+          <div className="bg-white rounded-xl shadow-sm border border-gray-100 p-6">
+            <div className="flex items-center justify-between mb-4">
+              <h2 className="text-lg font-bold text-gray-800">
+                請複製以下提示詞丟給你的 AI 🚀
+              </h2>
+              <div className="flex gap-2">
+                <button
+                  onClick={handleReset}
+                  className="text-sm text-gray-400 hover:text-gray-600 px-3 py-1.5 border border-gray-200 rounded-lg transition-colors"
+                >
+                  重新開始
+                </button>
+                <button
+                  onClick={handleCopy}
+                  className="btn-primary text-white text-sm px-4 py-1.5 rounded-lg font-medium flex items-center gap-1.5"
+                >
+                  {copied ? (
+                    <>✓ 已複製</>
+                  ) : (
+                    <>
+                      <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z" />
+                      </svg>
+                      一鍵複製
+                    </>
+                  )}
+                </button>
+              </div>
+            </div>
+            <div className="code-block">{finalPrompt}</div>
+          </div>
+        </div>
+      );
+
+      // ── 渲染 ──
+      return (
+        <div className="min-h-screen bg-gray-50">
+          <Header />
+
+          <div className="max-w-3xl mx-auto px-4 -mt-6 pb-16">
+            <div className="bg-white rounded-xl shadow-sm border border-gray-100 p-6 md:p-8">
+              <StepIndicator currentStep={step} />
+
+              {/* ── 狀態 A：初始輸入 ── */}
+              {step === 'input' && (
+                <div className="space-y-5 fade-in">
+
+                  {/* 點子輸入 */}
+                  <div>
+                    <label className="block text-sm font-medium text-gray-600 mb-2">你的點子</label>
+                    <textarea
+                      ref={textareaRef}
+                      value={idea}
+                      onChange={e => setIdea(e.target.value)}
+                      placeholder="請輸入你想做的功能點子（大白話即可）..."
+                      rows={6}
+                      className="w-full px-4 py-3.5 border border-gray-200 rounded-xl text-sm focus:ring-2 focus:ring-indigo-300 focus:border-indigo-400 outline-none resize-none placeholder:text-gray-300"
+                    />
+                    <div className="flex justify-between items-center mt-1.5">
+                      <span className="text-xs text-gray-400">
+                        {idea.length > 0 ? `已輸入 ${idea.length} 字` : '用白話描述就好'}
+                      </span>
+                      {idea.length > 500 && (
+                        <span className="text-xs text-amber-500">點子字數較多，AI 會協助你收斂</span>
+                      )}
+                    </div>
+                  </div>
+
+                  {error && <ErrorAlert message={error} onDismiss={() => setError('')} />}
+
+                  {/* 模型選擇（簡潔切換） */}
+                  <div className="flex items-center justify-center gap-2">
+                    <span className="text-xs text-gray-400">模型：</span>
+                    <button
+                      onClick={() => setProvider('openai')}
+                      className={`px-3 py-1 rounded-full text-xs font-medium transition-all ${
+                        provider === 'openai'
+                          ? 'bg-indigo-100 text-indigo-700'
+                          : 'bg-gray-50 text-gray-400 hover:text-gray-600'
+                      }`}
+                    >
+                      GPT-4o-mini → metis-coder
+                    </button>
+                    <button
+                      onClick={() => setProvider('claude')}
+                      className={`px-3 py-1 rounded-full text-xs font-medium transition-all ${
+                        provider === 'claude'
+                          ? 'bg-indigo-100 text-indigo-700'
+                          : 'bg-gray-50 text-gray-400 hover:text-gray-600'
+                      }`}
+                    >
+                      Claude Sonnet 4
+                    </button>
+                  </div>
+
+                  <button
+                    onClick={handleDiagnose}
+                    disabled={!canStart}
+                    className="btn-primary text-white w-full py-3.5 rounded-xl font-bold text-lg disabled:opacity-50"
+                  >
+                    {loading ? (
+                      <span className="flex items-center justify-center gap-2">
+                        <span className="spinner"></span>
+                        AI 診斷中...
+                      </span>
+                    ) : (
+                      '開始診斷'
+                    )}
+                  </button>
+                </div>
+              )}
+
+              {/* ── 狀態 B：診斷結果 ── */}
+              {step === 'diagnosis' && (
+                loading && !diagnosis ? (
+                  <div className="py-12">
+                    <LoadingDots text="AI 正在分析你的點子..." />
+                  </div>
+                ) : (
+                  diagnosisSection
+                )
+              )}
+
+              {/* ── 狀態 C：最終輸出 ── */}
+              {step === 'output' && (
+                <div className="space-y-6">
+                  {diagnosisSection}
+                  {outputSection}
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      );
+    }
+
+    // ─── Mount ─────────────────────────────────────────────────
+    const root = ReactDOM.createRoot(document.getElementById('root'));
+    root.render(<App />);
+  </script>
+</body>
+</html>
