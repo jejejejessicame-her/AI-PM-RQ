@@ -13,12 +13,15 @@
     .gradient-header {
       background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
     }
-    .gradient-text {
-      background: linear-gradient(135deg, #667eea, #764ba2);
-      -webkit-background-clip: text;
-      -webkit-text-fill-color: transparent;
-      background-clip: text;
+    .btn-primary {
+      background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+      transition: all 0.2s;
     }
+    .btn-primary:hover:not(:disabled) {
+      transform: translateY(-1px);
+      box-shadow: 0 4px 12px rgba(102,126,234,0.4);
+    }
+    .btn-primary:disabled { opacity: 0.5; cursor: not-allowed; }
     .fade-in {
       animation: fadeIn 0.4s ease-out;
     }
@@ -36,6 +39,8 @@
       display: inline-block;
     }
     @keyframes spin { to { transform: rotate(360deg); } }
+
+    /* ── 代碼區塊 ── */
     .code-block {
       background: #1e1e2e;
       border-radius: 8px;
@@ -48,26 +53,63 @@
       line-height: 1.7;
       color: #cdd6f4;
     }
-    .code-block .section-title { color: #89b4fa; font-weight: 700; }
-    .code-block .section-content { color: #a6e3a1; }
-    .code-block .bullet { color: #f9e2af; }
-    .smooth-height { transition: height 0.3s ease; }
-    .btn-primary {
-      background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+
+    /* ── 側邊欄 ── */
+    .sidebar-overlay {
+      position: fixed;
+      inset: 0;
+      background: rgba(0,0,0,0.3);
+      z-index: 40;
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 0.3s ease;
+    }
+    .sidebar-overlay.open { opacity: 1; pointer-events: auto; }
+
+    .sidebar-panel {
+      position: fixed;
+      top: 0;
+      right: 0;
+      bottom: 0;
+      width: 100%;
+      max-width: 380px;
+      background: white;
+      z-index: 50;
+      transform: translateX(100%);
+      transition: transform 0.35s cubic-bezier(0.4, 0, 0.2, 1);
+      display: flex;
+      flex-direction: column;
+      box-shadow: -4px 0 24px rgba(0,0,0,0.1);
+    }
+    .sidebar-panel.open { transform: translateX(0); }
+    @media (max-width: 640px) {
+      .sidebar-panel { max-width: 100%; }
+    }
+
+    /* ── 側邊欄卡片 ── */
+    .idea-card {
+      border: 1px solid #f0f0f0;
+      border-radius: 10px;
+      padding: 12px 14px;
+      cursor: pointer;
       transition: all 0.2s;
     }
-    .btn-primary:hover:not(:disabled) {
-      transform: translateY(-1px);
-      box-shadow: 0 4px 12px rgba(102,126,234,0.4);
+    .idea-card:hover {
+      border-color: #667eea;
+      background: #f8f9ff;
     }
-    .btn-primary:disabled { opacity: 0.5; cursor: not-allowed; }
-    .tag-pill {
-      display: inline-block;
-      padding: 2px 10px;
-      border-radius: 999px;
-      font-size: 12px;
-      font-weight: 500;
+    .idea-card.active {
+      border-color: #667eea;
+      background: #eef0ff;
     }
+
+    /* ── Scrollbar ── */
+    .thin-scroll::-webkit-scrollbar { width: 4px; }
+    .thin-scroll::-webkit-scrollbar-track { background: transparent; }
+    .thin-scroll::-webkit-scrollbar-thumb { background: #ddd; border-radius: 8px; }
+
+    /* ── 空狀態插圖 ── */
+    .empty-illustration svg { width: 80px; height: 80px; }
   </style>
 </head>
 <body class="bg-gray-50 min-h-screen">
@@ -75,7 +117,7 @@
   <script type="text/babel">
     const { useState, useRef, useCallback, useEffect } = React;
 
-    // ─── API 呼叫（透過後端代理）─────────────────────────────
+    // ─── API 呼叫 ──────────────────────────────────────────
     async function callBackend(endpoint, body) {
       const res = await fetch(endpoint, {
         method: 'POST',
@@ -87,17 +129,70 @@
       return data.result;
     }
 
-    // ─── 子元件 ────────────────────────────────────────────────
+    async function getJSON(url) {
+      const res = await fetch(url);
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || `請求失敗 (${res.status})`);
+      return data;
+    }
 
-    function Header() {
+    // ─── 工具 ──────────────────────────────────────────────
+    function fmtDate(ts) {
+      const d = new Date(ts);
+      const pad = n => String(n).padStart(2, '0');
+      return `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+    }
+
+    function truncateTitle(raw) {
+      const s = raw.replace(/\n/g, ' ').trim();
+      return s.length > 30 ? s.slice(0, 30) + '…' : s;
+    }
+
+    // ── Markdown 渲染（全域可用）───────────────────────────
+    function renderMarkdown(text) {
+      if (!text) return '';
+      const escapeHtml = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+      const lines = text.split('\n');
+      const out = [];
+      let inList = false;
+      function closeList() { if (inList) { out.push('</ul>'); inList = false; } }
+      for (let i = 0; i < lines.length; i++) {
+        const line = escapeHtml(lines[i]);
+        if (/^### /.test(line)) { closeList(); out.push(`<h3 class="text-base font-bold text-gray-800 mt-4 mb-2">${line.slice(4)}</h3>`); continue; }
+        if (/^## /.test(line)) { closeList(); out.push(`<h2 class="text-lg font-bold text-indigo-700 mt-5 mb-2">${line.slice(3)}</h2>`); continue; }
+        if (/^- /.test(line)) { if (!inList) { out.push('<ul class="mb-3 space-y-1">'); inList = true; } out.push(`<li class="ml-4 list-disc text-gray-700 leading-relaxed pl-1">${line.slice(2)}</li>`); continue; }
+        if (line.trim() === '') { closeList(); continue; }
+        closeList();
+        let processed = line.replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>').replace(/`([^`]+)`/g, '<code class="bg-gray-100 px-1.5 py-0.5 rounded text-sm text-pink-600">$1</code>');
+        out.push(`<p class="text-gray-700 leading-relaxed mb-2">${processed}</p>`);
+      }
+      closeList();
+      return out.join('');
+    }
+
+    // ─── 子元件 ────────────────────────────────────────────
+
+    function Header({ ideaCount, onToggleSidebar }) {
       return (
-        <div className="gradient-header text-white px-6 py-12 md:py-16 text-center">
-          <h1 className="text-3xl md:text-4xl font-bold mb-3 tracking-tight">
+        <div className="gradient-header text-white px-6 py-10 md:py-14 text-center relative">
+          <h1 className="text-3xl md:text-4xl font-bold mb-2 tracking-tight">
             Vibe Coding 需求生成助手
           </h1>
           <p className="text-white/80 text-base md:text-lg max-w-xl mx-auto leading-relaxed">
             把你的模糊點子，翻譯成 AI 聽得懂的 MVP 開發提示詞
           </p>
+          <button
+            onClick={onToggleSidebar}
+            className="absolute right-4 top-4 md:right-6 md:top-6 bg-white/15 hover:bg-white/25 text-sm px-3 py-1.5 rounded-full transition-all flex items-center gap-1.5"
+          >
+            <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 6h16M4 12h16M4 18h7" />
+            </svg>
+            點子庫
+            {ideaCount > 0 && (
+              <span className="bg-white/20 text-xs rounded-full px-1.5 min-w-[18px]">{ideaCount}</span>
+            )}
+          </button>
         </div>
       );
     }
@@ -110,26 +205,18 @@
       ];
       const idx = steps.findIndex(s => s.id === currentStep);
       return (
-        <div className="flex items-center justify-center gap-0 py-5 px-4 max-w-md mx-auto">
+        <div className="flex items-center justify-center gap-0 py-4 px-4 max-w-md mx-auto">
           {steps.map((s, i) => (
             <React.Fragment key={s.id}>
               <div className="flex items-center gap-2">
-                <div className={
-                  `w-7 h-7 rounded-full flex items-center justify-center text-xs font-bold transition-all duration-300 ${
-                    i <= idx
-                      ? 'bg-indigo-500 text-white'
-                      : 'bg-gray-200 text-gray-400'
-                  }`
-                }>
+                <div className={`w-7 h-7 rounded-full flex items-center justify-center text-xs font-bold transition-all duration-300 ${i <= idx ? 'bg-indigo-500 text-white' : 'bg-gray-200 text-gray-400'}`}>
                   {i < idx ? '✓' : i + 1}
                 </div>
                 <span className={`text-sm hidden sm:inline ${i <= idx ? 'text-gray-700 font-medium' : 'text-gray-400'}`}>
                   {s.label}
                 </span>
               </div>
-              {i < 2 && (
-                <div className={`flex-1 h-0.5 mx-2 transition-all duration-300 ${i < idx ? 'bg-indigo-400' : 'bg-gray-200'}`} />
-              )}
+              {i < 2 && <div className={`flex-1 h-0.5 mx-2 transition-all duration-300 ${i < idx ? 'bg-indigo-400' : 'bg-gray-200'}`} />}
             </React.Fragment>
           ))}
         </div>
@@ -152,16 +239,136 @@
             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8v4m0 4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
           </svg>
           <div className="flex-1 text-red-700 text-sm">{message}</div>
-          {onDismiss && (
-            <button onClick={onDismiss} className="text-red-400 hover:text-red-600 text-sm font-medium shrink-0">關閉</button>
-          )}
+          {onDismiss && <button onClick={onDismiss} className="text-red-400 hover:text-red-600 text-sm font-medium shrink-0">關閉</button>}
         </div>
       );
     }
 
-    // ─── 主元件 ────────────────────────────────────────────────
+    // ── 側邊欄 ──────────────────────────────────────────────
+    function IdeaSidebar({ open, onClose, ideas, activeId, onSelect, onDelete }) {
+      return (
+        <>
+          <div className={`sidebar-overlay ${open ? 'open' : ''}`} onClick={onClose} />
+          <div className={`sidebar-panel ${open ? 'open' : ''}`}>
+            {/* Header */}
+            <div className="flex items-center justify-between px-5 py-4 border-b border-gray-100">
+              <h2 className="text-base font-bold text-gray-800 flex items-center gap-2">
+                <svg className="w-5 h-5 text-indigo-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 11H5m14 0a2 2 0 012 2v6a2 2 0 01-2 2H5a2 2 0 01-2-2v-6a2 2 0 012-2m14 0V9a2 2 0 00-2-2M5 11V9a2 2 0 012-2m0 0V5a2 2 0 012-2h6a2 2 0 012 2v2M7 7h10" />
+                </svg>
+                點子庫
+              </h2>
+              <button onClick={onClose} className="text-gray-400 hover:text-gray-600 p-1 rounded-lg hover:bg-gray-100 transition-colors">
+                <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
+                </svg>
+              </button>
+            </div>
 
+            {/* List */}
+            <div className="flex-1 overflow-y-auto px-4 py-4 space-y-2 thin-scroll">
+              {ideas.length === 0 && (
+                <div className="flex flex-col items-center justify-center h-full text-center text-gray-400 px-6">
+                  <svg className="w-16 h-16 mb-4 text-gray-200" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1} d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
+                  </svg>
+                  <p className="text-sm">還沒有點子記錄</p>
+                  <p className="text-xs mt-1">完成一個提示詞後會自動儲存在這裡</p>
+                </div>
+              )}
+
+              {ideas.map(item => (
+                <div
+                  key={item.id}
+                  className={`idea-card ${activeId === item.id ? 'active' : ''}`}
+                  onClick={() => { onSelect(item); onClose(); }}
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0 flex-1">
+                      <p className="text-sm font-medium text-gray-800 truncate">{item.title}</p>
+                      <p className="text-xs text-gray-400 mt-1">{fmtDate(item.timestamp)}</p>
+                    </div>
+                    <button
+                      onClick={e => { e.stopPropagation(); onDelete(item.id); }}
+                      className="text-gray-300 hover:text-red-400 transition-colors shrink-0 p-0.5"
+                    >
+                      <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
+                      </svg>
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            {/* Footer */}
+            <div className="px-5 py-3 border-t border-gray-100 text-xs text-gray-400 flex items-center justify-between">
+              <span>共 {ideas.length} 筆記錄</span>
+              {ideas.length > 0 && (
+                <button
+                  onClick={() => { onSelect(null); onClose(); }}
+                  className="text-indigo-500 hover:text-indigo-600 font-medium"
+                >
+                  + 新點子
+                </button>
+              )}
+            </div>
+          </div>
+        </>
+      );
+    }
+
+    // ── 點子詳情 ────────────────────────────────────────────
+    function IdeaDetail({ idea, onBack }) {
+      return (
+        <div className="fade-in space-y-5">
+          {/* 返回按鈕 */}
+          <button
+            onClick={onBack}
+            className="text-sm text-gray-400 hover:text-gray-600 flex items-center gap-1 transition-colors"
+          >
+            <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 19l-7-7 7-7" />
+            </svg>
+            回新點子
+          </button>
+
+          {/* 點子資訊 */}
+          <div>
+            <div className="flex items-center gap-2 mb-1">
+              <span className="w-7 h-7 rounded-full bg-indigo-100 flex items-center justify-center text-indigo-600 font-bold text-xs">💡</span>
+              <h2 className="text-lg font-bold text-gray-800">原始點子</h2>
+            </div>
+            <p className="text-gray-700 text-sm leading-relaxed bg-gray-50 rounded-lg p-4 whitespace-pre-wrap">{idea.content.raw}</p>
+          </div>
+
+          {/* 診斷結果 */}
+          <div>
+            <div className="flex items-center gap-2 mb-2">
+              <span className="w-7 h-7 rounded-full bg-green-100 flex items-center justify-center text-green-600 font-bold text-xs">AI</span>
+              <h2 className="text-lg font-bold text-gray-800">診斷結果</h2>
+            </div>
+            <div
+              className="text-gray-700 text-sm leading-relaxed bg-green-50 rounded-lg p-4"
+              dangerouslySetInnerHTML={{ __html: renderMarkdown(idea.content.diagnostic) }}
+            />
+          </div>
+
+          {/* 最終提示詞 */}
+          <div>
+            <div className="flex items-center gap-2 mb-2">
+              <span className="w-7 h-7 rounded-full bg-purple-100 flex items-center justify-center text-purple-600 font-bold text-xs">🚀</span>
+              <h2 className="text-lg font-bold text-gray-800">最終提示詞</h2>
+            </div>
+            <div className="code-block text-sm">{idea.content.finalPrompt}</div>
+          </div>
+        </div>
+      );
+    }
+
+    // ─── 主元件 ────────────────────────────────────────────
     function App() {
+      // ── 流程狀態 ──
       const [step, setStep] = useState('input');
       const [provider, setProvider] = useState('openai');
       const [idea, setIdea] = useState('');
@@ -173,9 +380,20 @@
       const outputRef = useRef(null);
       const textareaRef = useRef(null);
 
+      // ── 點子管理 ──
+      const [sidebarOpen, setSidebarOpen] = useState(false);
+      const [ideas, setIdeas] = useState([]);
+      const [viewingIdea, setViewingIdea] = useState(null); // null = 新增模式
+      const [saving, setSaving] = useState(false);
+
       const canStart = idea.trim().length > 0 && !loading;
 
-      // 自動調整 Textarea 高度
+      // 載入點子
+      useEffect(() => {
+        getJSON('/api/ideas').then(setIdeas).catch(() => {});
+      }, []);
+
+      // 自動調整 Textarea
       useEffect(() => {
         if (textareaRef.current) {
           textareaRef.current.style.height = 'auto';
@@ -183,7 +401,7 @@
         }
       }, [idea]);
 
-      // 執行診斷
+      // ── 執行診斷 ──
       const handleDiagnose = useCallback(async () => {
         setError('');
         setLoading(true);
@@ -200,7 +418,7 @@
         }
       }, [provider, idea]);
 
-      // 生成最終提示詞
+      // ── 生成提示詞 + 自動保存 ──
       const handleConfirm = useCallback(async () => {
         setError('');
         setLoading(true);
@@ -208,6 +426,24 @@
           const result = await callBackend('/api/generate', { mvpScope: diagnosis, provider });
           setFinalPrompt(result);
           setStep('output');
+
+          // 自動儲存到後端
+          setSaving(true);
+          try {
+            const res = await fetch('/api/ideas', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                raw: idea,
+                diagnostic: diagnosis,
+                finalPrompt: result
+              })
+            });
+            const savedData = await res.json();
+            if (res.ok) setIdeas(prev => [savedData, ...prev]);
+          } catch {}
+          setSaving(false);
+
           setTimeout(() => {
             outputRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
           }, 200);
@@ -216,23 +452,22 @@
         } finally {
           setLoading(false);
         }
-      }, [provider, diagnosis]);
+      }, [provider, diagnosis, idea]);
 
-      // 重新調整
+      // ── 重新調整 ──
       const handleRetry = useCallback(() => {
         setStep('input');
         setDiagnosis('');
         setError('');
       }, []);
 
-      // 複製
+      // ── 複製 ──
       const handleCopy = useCallback(async () => {
         try {
           await navigator.clipboard.writeText(finalPrompt);
           setCopied(true);
           setTimeout(() => setCopied(false), 2000);
         } catch {
-          // fallback
           const ta = document.createElement('textarea');
           ta.value = finalPrompt;
           document.body.appendChild(ta);
@@ -244,7 +479,7 @@
         }
       }, [finalPrompt]);
 
-      // 重新開始
+      // ── 重新開始 ──
       const handleReset = useCallback(() => {
         setStep('input');
         setDiagnosis('');
@@ -253,60 +488,24 @@
         setCopied(false);
       }, []);
 
-      // ── 渲染 Markdown 為 HTML（簡易版）──
-      function renderMarkdown(text) {
-        if (!text) return '';
-        // 先行跳脫 HTML 特殊字元
-        const escapeHtml = (s) =>
-          s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+      // ── 側邊欄 ──
+      const toggleSidebar = useCallback(() => setSidebarOpen(o => !o), []);
 
-        const lines = text.split('\n');
-        const out = [];
-        let inList = false;
-
-        function closeList() {
-          if (inList) { out.push('</ul>'); inList = false; }
+      const handleSelectIdea = useCallback((item) => {
+        if (item) {
+          setViewingIdea(item);
+        } else {
+          setViewingIdea(null);
         }
+      }, []);
 
-        for (let i = 0; i < lines.length; i++) {
-          const line = escapeHtml(lines[i]);
-
-          // 標題
-          if (/^### /.test(line)) {
-            closeList();
-            out.push(`<h3 class="text-base font-bold text-gray-800 mt-4 mb-2">${line.slice(4)}</h3>`);
-            continue;
-          }
-          if (/^## /.test(line)) {
-            closeList();
-            out.push(`<h2 class="text-lg font-bold text-indigo-700 mt-5 mb-2">${line.slice(3)}</h2>`);
-            continue;
-          }
-
-          // 無序列表
-          if (/^- /.test(line)) {
-            if (!inList) { out.push('<ul class="mb-3 space-y-1">'); inList = true; }
-            out.push(`<li class="ml-4 list-disc text-gray-700 leading-relaxed pl-1">${line.slice(2)}</li>`);
-            continue;
-          }
-
-          // 空行 = 段落結束
-          if (line.trim() === '') {
-            closeList();
-            continue;
-          }
-
-          // 一般段落
-          closeList();
-          // 行內格式
-          let processed = line
-            .replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
-            .replace(/`([^`]+)`/g, '<code class="bg-gray-100 px-1.5 py-0.5 rounded text-sm text-pink-600">$1</code>');
-          out.push(`<p class="text-gray-700 leading-relaxed mb-2">${processed}</p>`);
-        }
-        closeList();
-        return out.join('');
-      }
+      const handleDeleteIdea = useCallback(async (id) => {
+        try {
+          await fetch(`/api/ideas/${id}`, { method: 'DELETE' });
+          setIdeas(prev => prev.filter(i => i.id !== id));
+          if (viewingIdea?.id === id) setViewingIdea(null);
+        } catch {}
+      }, [viewingIdea]);
 
       // ── 診斷區塊 ──
       const diagnosisSection = (
@@ -316,180 +515,136 @@
               <span className="w-8 h-8 rounded-full bg-indigo-100 flex items-center justify-center text-indigo-600 font-bold text-sm">AI</span>
               <h2 className="text-lg font-bold text-gray-800">診斷結果</h2>
             </div>
-            <div
-              className="prose prose-sm max-w-none"
-              dangerouslySetInnerHTML={{ __html: renderMarkdown(diagnosis) }}
-            />
+            <div className="prose prose-sm max-w-none" dangerouslySetInnerHTML={{ __html: renderMarkdown(diagnosis) }} />
           </div>
-
           {error && <div className="mt-3"><ErrorAlert message={error} onDismiss={() => setError('')} /></div>}
-
           <div className="flex flex-col sm:flex-row gap-3 mt-5">
-            <button
-              onClick={handleRetry}
-              disabled={loading}
-              className="flex-1 px-6 py-3 border-2 border-gray-200 text-gray-600 rounded-xl font-medium hover:border-gray-300 hover:bg-gray-50 transition-all disabled:opacity-50"
-            >
+            <button onClick={handleRetry} disabled={loading} className="flex-1 px-6 py-3 border-2 border-gray-200 text-gray-600 rounded-xl font-medium hover:border-gray-300 hover:bg-gray-50 transition-all disabled:opacity-50">
               ← 不對，重新調整
             </button>
-            <button
-              onClick={handleConfirm}
-              disabled={loading}
-              className="flex-1 btn-primary text-white px-6 py-3 rounded-xl font-medium disabled:opacity-50"
-            >
+            <button onClick={handleConfirm} disabled={loading} className="flex-1 btn-primary text-white px-6 py-3 rounded-xl font-medium disabled:opacity-50">
               {loading ? (
                 <span className="flex items-center justify-center gap-2">
                   <span className="spinner"></span>
                   生成提示詞中...
                 </span>
-              ) : (
-                '沒錯，就做這個 MVP →'
-              )}
+              ) : '沒錯，就做這個 MVP →'}
             </button>
           </div>
         </div>
       );
 
-      // ── 最終輸出區塊 ──
+      // ── 最終輸出 ──
       const outputSection = finalPrompt && (
         <div ref={outputRef} className="fade-in">
           <div className="bg-white rounded-xl shadow-sm border border-gray-100 p-6">
             <div className="flex items-center justify-between mb-4">
               <h2 className="text-lg font-bold text-gray-800">
-                請複製以下提示詞丟給你的 AI 🚀
+                請複製以下提示詞丟給你的 AI
               </h2>
               <div className="flex gap-2">
-                <button
-                  onClick={handleReset}
-                  className="text-sm text-gray-400 hover:text-gray-600 px-3 py-1.5 border border-gray-200 rounded-lg transition-colors"
-                >
-                  重新開始
-                </button>
-                <button
-                  onClick={handleCopy}
-                  className="btn-primary text-white text-sm px-4 py-1.5 rounded-lg font-medium flex items-center gap-1.5"
-                >
-                  {copied ? (
-                    <>✓ 已複製</>
-                  ) : (
-                    <>
-                      <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z" />
-                      </svg>
-                      一鍵複製
-                    </>
+                <button onClick={handleReset} className="text-sm text-gray-400 hover:text-gray-600 px-3 py-1.5 border border-gray-200 rounded-lg transition-colors">重新開始</button>
+                <button onClick={handleCopy} className="btn-primary text-white text-sm px-4 py-1.5 rounded-lg font-medium flex items-center gap-1.5">
+                  {copied ? '✓ 已複製' : (
+                    <><svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z" /></svg>一鍵複製</>
                   )}
                 </button>
               </div>
             </div>
             <div className="code-block">{finalPrompt}</div>
+            {saving && <p className="text-xs text-gray-400 mt-2">正在儲存...</p>}
           </div>
         </div>
       );
+
+      // ── 主內容區 ──
+      const renderMain = () => {
+        // 檢視模式
+        if (viewingIdea) {
+          return <IdeaDetail idea={viewingIdea} onBack={() => setViewingIdea(null)} />;
+        }
+
+        // 新增模式
+        return (
+          <>
+            <StepIndicator currentStep={step} />
+
+            {step === 'input' && (
+              <div className="space-y-5 fade-in">
+                <div>
+                  <label className="block text-sm font-medium text-gray-600 mb-2">你的點子</label>
+                  <textarea
+                    ref={textareaRef}
+                    value={idea}
+                    onChange={e => setIdea(e.target.value)}
+                    placeholder="請輸入你想做的功能點子（大白話即可）..."
+                    rows={6}
+                    className="w-full px-4 py-3.5 border border-gray-200 rounded-xl text-sm focus:ring-2 focus:ring-indigo-300 focus:border-indigo-400 outline-none resize-none placeholder:text-gray-300"
+                  />
+                  <div className="flex justify-between items-center mt-1.5">
+                    <span className="text-xs text-gray-400">{idea.length > 0 ? `已輸入 ${idea.length} 字` : '用白話描述就好'}</span>
+                    {idea.length > 500 && <span className="text-xs text-amber-500">點子字數較多，AI 會協助你收斂</span>}
+                  </div>
+                </div>
+
+                {error && <ErrorAlert message={error} onDismiss={() => setError('')} />}
+
+                <div className="flex items-center justify-center gap-2">
+                  <span className="text-xs text-gray-400">模型：</span>
+                  <button onClick={() => setProvider('openai')} className={`px-3 py-1 rounded-full text-xs font-medium transition-all ${provider === 'openai' ? 'bg-indigo-100 text-indigo-700' : 'bg-gray-50 text-gray-400 hover:text-gray-600'}`}>
+                    OpenAI
+                  </button>
+                  <button onClick={() => setProvider('claude')} className={`px-3 py-1 rounded-full text-xs font-medium transition-all ${provider === 'claude' ? 'bg-indigo-100 text-indigo-700' : 'bg-gray-50 text-gray-400 hover:text-gray-600'}`}>
+                    Claude
+                  </button>
+                </div>
+
+                <button onClick={handleDiagnose} disabled={!canStart} className="btn-primary text-white w-full py-3.5 rounded-xl font-bold text-lg disabled:opacity-50">
+                  {loading ? (
+                    <span className="flex items-center justify-center gap-2"><span className="spinner"></span>AI 診斷中...</span>
+                  ) : '開始診斷'}
+                </button>
+              </div>
+            )}
+
+            {step === 'diagnosis' && (loading && !diagnosis ? (
+              <div className="py-12"><LoadingDots text="AI 正在分析你的點子..." /></div>
+            ) : diagnosisSection)}
+
+            {step === 'output' && (
+              <div className="space-y-6">
+                {diagnosisSection}
+                {outputSection}
+              </div>
+            )}
+          </>
+        );
+      };
 
       // ── 渲染 ──
       return (
         <div className="min-h-screen bg-gray-50">
-          <Header />
+          <Header ideaCount={ideas.length} onToggleSidebar={toggleSidebar} />
 
           <div className="max-w-3xl mx-auto px-4 -mt-6 pb-16">
             <div className="bg-white rounded-xl shadow-sm border border-gray-100 p-6 md:p-8">
-              <StepIndicator currentStep={step} />
-
-              {/* ── 狀態 A：初始輸入 ── */}
-              {step === 'input' && (
-                <div className="space-y-5 fade-in">
-
-                  {/* 點子輸入 */}
-                  <div>
-                    <label className="block text-sm font-medium text-gray-600 mb-2">你的點子</label>
-                    <textarea
-                      ref={textareaRef}
-                      value={idea}
-                      onChange={e => setIdea(e.target.value)}
-                      placeholder="請輸入你想做的功能點子（大白話即可）..."
-                      rows={6}
-                      className="w-full px-4 py-3.5 border border-gray-200 rounded-xl text-sm focus:ring-2 focus:ring-indigo-300 focus:border-indigo-400 outline-none resize-none placeholder:text-gray-300"
-                    />
-                    <div className="flex justify-between items-center mt-1.5">
-                      <span className="text-xs text-gray-400">
-                        {idea.length > 0 ? `已輸入 ${idea.length} 字` : '用白話描述就好'}
-                      </span>
-                      {idea.length > 500 && (
-                        <span className="text-xs text-amber-500">點子字數較多，AI 會協助你收斂</span>
-                      )}
-                    </div>
-                  </div>
-
-                  {error && <ErrorAlert message={error} onDismiss={() => setError('')} />}
-
-                  {/* 模型選擇（簡潔切換） */}
-                  <div className="flex items-center justify-center gap-2">
-                    <span className="text-xs text-gray-400">模型：</span>
-                    <button
-                      onClick={() => setProvider('openai')}
-                      className={`px-3 py-1 rounded-full text-xs font-medium transition-all ${
-                        provider === 'openai'
-                          ? 'bg-indigo-100 text-indigo-700'
-                          : 'bg-gray-50 text-gray-400 hover:text-gray-600'
-                      }`}
-                    >
-                      GPT-4o-mini → metis-coder
-                    </button>
-                    <button
-                      onClick={() => setProvider('claude')}
-                      className={`px-3 py-1 rounded-full text-xs font-medium transition-all ${
-                        provider === 'claude'
-                          ? 'bg-indigo-100 text-indigo-700'
-                          : 'bg-gray-50 text-gray-400 hover:text-gray-600'
-                      }`}
-                    >
-                      Claude Sonnet 4
-                    </button>
-                  </div>
-
-                  <button
-                    onClick={handleDiagnose}
-                    disabled={!canStart}
-                    className="btn-primary text-white w-full py-3.5 rounded-xl font-bold text-lg disabled:opacity-50"
-                  >
-                    {loading ? (
-                      <span className="flex items-center justify-center gap-2">
-                        <span className="spinner"></span>
-                        AI 診斷中...
-                      </span>
-                    ) : (
-                      '開始診斷'
-                    )}
-                  </button>
-                </div>
-              )}
-
-              {/* ── 狀態 B：診斷結果 ── */}
-              {step === 'diagnosis' && (
-                loading && !diagnosis ? (
-                  <div className="py-12">
-                    <LoadingDots text="AI 正在分析你的點子..." />
-                  </div>
-                ) : (
-                  diagnosisSection
-                )
-              )}
-
-              {/* ── 狀態 C：最終輸出 ── */}
-              {step === 'output' && (
-                <div className="space-y-6">
-                  {diagnosisSection}
-                  {outputSection}
-                </div>
-              )}
+              {renderMain()}
             </div>
           </div>
+
+          <IdeaSidebar
+            open={sidebarOpen}
+            onClose={() => setSidebarOpen(false)}
+            ideas={ideas}
+            activeId={viewingIdea?.id}
+            onSelect={handleSelectIdea}
+            onDelete={handleDeleteIdea}
+          />
         </div>
       );
     }
 
-    // ─── Mount ─────────────────────────────────────────────────
+    // ─── Mount ─────────────────────────────────────────────
     const root = ReactDOM.createRoot(document.getElementById('root'));
     root.render(<App />);
   </script>

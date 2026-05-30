@@ -2,12 +2,19 @@ import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import crypto from 'node:crypto';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.join(__dirname, '..');
+const DATA_DIR = path.join(__dirname, 'data');
+const IDEAS_FILE = path.join(DATA_DIR, 'ideas.json');
 const PORT = process.env.PORT || 3037;
 const OPENAI_BASE_URL = process.env.OPENAI_BASE_URL || 'https://api.openai.com';
 const OPENAI_MODEL = process.env.OPENAI_MODEL || 'metis-coder';
+
+// ─── 確保 data 目錄與 ideas.json 存在 ──────────────────────
+if (!fs.existsSync(DATA_DIR)) fs.mkdirSync(DATA_DIR, { recursive: true });
+if (!fs.existsSync(IDEAS_FILE)) fs.writeFileSync(IDEAS_FILE, '[]', 'utf-8');
 
 // ─── MIME 映射 ──────────────────────────────────────────────
 const MIME = {
@@ -20,12 +27,22 @@ const MIME = {
   '.svg':  'image/svg+xml',
 };
 
+// ─── IDEAS CRUD ─────────────────────────────────────────────
+function readIdeas() {
+  try {
+    return JSON.parse(fs.readFileSync(IDEAS_FILE, 'utf-8'));
+  } catch { return []; }
+}
+
+function writeIdeas(ideas) {
+  fs.writeFileSync(IDEAS_FILE, JSON.stringify(ideas, null, 2), 'utf-8');
+}
+
 // ─── 靜態檔案處理 ──────────────────────────────────────────
 function serveStatic(url, res) {
   let filePath = url === '/' ? '/index.html' : url;
   filePath = path.join(ROOT, filePath);
 
-  // 防止路徑穿越
   if (!filePath.startsWith(ROOT)) {
     res.writeHead(403);
     res.end('Forbidden');
@@ -35,7 +52,6 @@ function serveStatic(url, res) {
   const ext = path.extname(filePath);
   fs.readFile(filePath, (err, data) => {
     if (err) {
-      // SPA fallback：未對應到的路徑都回傳 index.html
       fs.readFile(path.join(ROOT, 'index.html'), (_, fallback) => {
         res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
         res.end(fallback);
@@ -173,9 +189,8 @@ function buildFinalPrompt(mvpScope) {
 
 // ─── 路由 ───────────────────────────────────────────────────
 const server = http.createServer(async (req, res) => {
-  // CORS header（本地開發用）
   res.setHeader('Access-Control-Allow-Origin', '*');
-  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, DELETE, OPTIONS');
   res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
 
   if (req.method === 'OPTIONS') {
@@ -184,7 +199,52 @@ const server = http.createServer(async (req, res) => {
     return;
   }
 
-  // API 路由
+  // ── IDEAS API ──────────────────────────────────────────
+  if (req.url === '/api/ideas' && req.method === 'GET') {
+    return json(res, 200, readIdeas());
+  }
+
+  if (req.url.startsWith('/api/ideas/') && req.method === 'GET') {
+    const id = req.url.split('/')[3];
+    const ideas = readIdeas();
+    const idea = ideas.find(i => i.id === id);
+    if (!idea) return json(res, 404, { error: '找不到該筆記錄' });
+    return json(res, 200, idea);
+  }
+
+  if (req.url === '/api/ideas' && req.method === 'POST') {
+    try {
+      const body = await readJSON(req);
+      const ideas = readIdeas();
+      const newIdea = {
+        id: crypto.randomUUID(),
+        title: body.raw?.slice(0, 30) || '(無標題)',
+        timestamp: Date.now(),
+        content: {
+          raw: body.raw || '',
+          diagnostic: body.diagnostic || '',
+          finalPrompt: body.finalPrompt || ''
+        }
+      };
+      ideas.unshift(newIdea);
+      writeIdeas(ideas);
+      return json(res, 201, newIdea);
+    } catch (err) {
+      return json(res, 400, { error: err.message });
+    }
+  }
+
+  if (req.url.startsWith('/api/ideas/') && req.method === 'DELETE') {
+    const id = req.url.split('/')[3];
+    const ideas = readIdeas();
+    const idx = ideas.findIndex(i => i.id === id);
+    if (idx === -1) return json(res, 404, { error: '找不到該筆記錄' });
+    ideas.splice(idx, 1);
+    writeIdeas(ideas);
+    return json(res, 200, { ok: true });
+  }
+
+  // ── LLM API ────────────────────────────────────────────
   if (req.method === 'POST') {
     try {
       const body = await readJSON(req);
